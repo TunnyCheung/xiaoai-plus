@@ -163,7 +163,7 @@ App::App(config::Config cfg) : cfg_(std::move(cfg)) {
   cfg_.audio.input_device = "noop";
   cfg_.audio.output_device = "notify";
   cfg_.audio.sample_rate = 16000;
-  cfg_.audio.channels = 4;
+  cfg_.audio.channels = 8;  // LX06: ch0-ch5 = 6 mics, ch6/ch7 = identical AEC reference
   cfg_.audio.bits_per_sample = 32;  // Record S32_LE; PDM data is in lower 24 bits
   cfg_.audio.buffer_size = 1440;
   cfg_.audio.period_size = 360;
@@ -346,8 +346,10 @@ void App::DownmixToMono(const std::vector<uint8_t>& chunk, int channels,
   const auto* in = reinterpret_cast<const int16_t*>(chunk.data());
   const size_t n_frames = chunk.size() / (sizeof(int16_t) * stride);
 
-  // Ch0-Ch2 are mics; Ch3 is playback reference on 4-ch capture.
-  const int mic_channels = (channels == 4) ? 3 : std::max(1, channels);
+  // OH2P: Ch0-Ch2 are mics, Ch3 is playback reference (4-ch capture).
+  // LX06: Ch0-Ch5 are mics, Ch6/Ch7 are identical playback reference (8-ch capture).
+  const int mic_channels =
+      (channels == 8) ? 6 : ((channels == 4) ? 3 : std::max(1, channels));
 
   out->resize(n_frames * sizeof(int16_t));
   auto* dst = reinterpret_cast<int16_t*>(out->data());
@@ -384,17 +386,18 @@ void App::DownmixToMono(const std::vector<uint8_t>& chunk, int channels,
   };
 
   // lag_k: ch_k[t + lag_k] aligns with ch0[t].
-  const int lag1 = xcorr_lag(0, 1);
-  const int lag2 = (mic_channels >= 3) ? xcorr_lag(0, 2) : 0;
+  std::vector<int> lags(static_cast<size_t>(mic_channels), 0);
+  for (int k = 1; k < mic_channels; ++k) {
+    lags[static_cast<size_t>(k)] = xcorr_lag(0, k);
+  }
 
   const int n = static_cast<int>(n_frames);
   for (int t = 0; t < n; ++t) {
-    int32_t sum = static_cast<int32_t>(in[t * stride]);
-    const int t1 = std::max(0, std::min(n - 1, t + lag1));
-    sum += static_cast<int32_t>(in[static_cast<size_t>(t1) * stride + 1]);
-    if (mic_channels >= 3) {
-      const int t2 = std::max(0, std::min(n - 1, t + lag2));
-      sum += static_cast<int32_t>(in[static_cast<size_t>(t2) * stride + 2]);
+    int32_t sum = static_cast<int32_t>(in[static_cast<size_t>(t) * stride]);
+    for (int k = 1; k < mic_channels; ++k) {
+      const int tk = std::max(0, std::min(n - 1, t + lags[static_cast<size_t>(k)]));
+      sum += static_cast<int32_t>(
+          in[static_cast<size_t>(tk) * stride + static_cast<size_t>(k)]);
     }
     dst[t] = static_cast<int16_t>(sum / mic_channels);
   }
@@ -437,8 +440,10 @@ void App::OnInputAudio(const std::vector<uint8_t>& chunk) {
     DownmixToMono(s16_buf_, cfg_.audio.channels, &capture_mono_buf_);
   }
   DownmixToMono(s16_buf_, cfg_.audio.channels, &kws_mono_buf_);
-  if (cfg_.audio.channels >= 4) {
-    ExtractChannelS16(s16_buf_, cfg_.audio.channels, 3, &reverse_ref_buf_);
+  const int ref_channel =
+      (cfg_.audio.channels == 8) ? 6 : ((cfg_.audio.channels >= 4) ? 3 : -1);
+  if (ref_channel >= 0) {
+    ExtractChannelS16(s16_buf_, cfg_.audio.channels, ref_channel, &reverse_ref_buf_);
   } else {
     reverse_ref_buf_.clear();
   }

@@ -126,7 +126,7 @@ bool Client::StartSession(std::chrono::milliseconds timeout) {
   nlohmann::json payload = {
       {"dialog", std::move(dialog)},
       {"tts", {{"speaker", "zh_female_vv_jupiter_bigtts"},
-               {"audio_config", {{"channel", cfg_.audio.channels},
+               {"audio_config", {{"channel", 1},
                                     {"format", "pcm_s16le"},
                                     {"sample_rate", cfg_.audio.sample_rate}}}}},
   };
